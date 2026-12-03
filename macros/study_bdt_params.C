@@ -1,4 +1,4 @@
-// study_bdt_params.C — grid scan over BDT hyperparameters for one
+// macros/study_bdt_params.C — grid scan over BDT hyperparameters for one
 // (mode, jetBin) combination.
 //
 // Grid:
@@ -8,12 +8,12 @@
 //   NTrees      : 300, 600, 900
 //   => 5 * 3 * 3 * 3 = 135 trainings per (mode, bin) call
 //
-// Results are appended/updated in a CSV via upsertCsvRow
-// (analysisUtils.h), keyed on (mode, bin, nTrees, maxDepth, minNodeSize,
+// Results are appended/updated in a CSV via upsertCsvRow (analysisUtils.h),
+// keyed on the first 6 fields (mode, bin, nTrees, maxDepth, minNodeSize,
 // shrinkage) so reruns update existing rows instead of duplicating them.
 //
-// Usage:
-//   root -l -b -q 'study_bdt_params.C("data/candidates_inc_5_100.root","inclusive","jetPt1_20")'
+// Usage (from the project root):
+//   root -l -b -q 'macros/study_bdt_params.C("data/candidates_inc_5_100.root","inclusive","jetPt1_20")'
 
 #include "analysisUtils.h"
 #include "TFile.h"
@@ -45,8 +45,7 @@ const char* vars[] = {
     "nCharged","nJets","sphericityT","thrustT"
 };
 
-// Trapezoidal-rule AUC from TMVA's MVA response histograms
-// (effS, effB computed by integrating from `cut` to overflow).
+// Trapezoidal-rule AUC from TMVA's MVA response histograms.
 double computeAUC(TH1* hS, TH1* hB) {
     if (!hS || !hB) return -1.0;
     const int nb = hS->GetNbinsX();
