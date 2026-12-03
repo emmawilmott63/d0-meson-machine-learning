@@ -243,7 +243,7 @@ bool trainOne(TTree* src, const std::string& outDir,
 
     factory.BookMethod(
         &loader, TMVA::Types::kBDT, "BDT",
-        "!H:!V:NTrees=600:MinNodeSize=2.5%:MaxDepth=3:"
+        "!H:!V:NTrees=600:MinNodeSize=0.1%:MaxDepth=3:"
         "BoostType=Grad:Shrinkage=0.10:nCuts=30"
     );
 
