@@ -83,10 +83,15 @@ void study_bdt_params(const char* inputName, const char* mode, const char* binTa
     src->SetBranchAddress("jetPt", &jetPt);
     src->SetBranchAddress("sameSign", &sameSign);
 
-    TTree* st = src->CloneTree(0); st->SetName("SignalTrain");
-    TTree* sv = src->CloneTree(0); sv->SetName("SignalTest");
-    TTree* bt = src->CloneTree(0); bt->SetName("BackgroundTrain");
-    TTree* bv = src->CloneTree(0); bv->SetName("BackgroundTest");
+    // FIX 1: detach the cloned trees from the (read-only) input file so
+    // they are purely memory-resident. Without this, ROOT attaches them
+    // to `input`'s directory, and once a branch's buffered data exceeds
+    // its basket size, Fill() tries to flush to disk and fails because
+    // the file was opened READ-only (TBranch::WriteBasketImpl failed).
+    TTree* st = src->CloneTree(0); st->SetName("SignalTrain");     st->SetDirectory(nullptr);
+    TTree* sv = src->CloneTree(0); sv->SetName("SignalTest");      sv->SetDirectory(nullptr);
+    TTree* bt = src->CloneTree(0); bt->SetName("BackgroundTrain"); bt->SetDirectory(nullptr);
+    TTree* bv = src->CloneTree(0); bv->SetName("BackgroundTest");  bv->SetDirectory(nullptr);
 
     for (Long64_t i = 0; i < src->GetEntries(); ++i) {
         src->GetEntry(i);
@@ -143,11 +148,14 @@ void study_bdt_params(const char* inputName, const char* mode, const char* binTa
             << ":MinNodeSize=" << mn << "%:BoostType=Grad:Shrinkage=" << sh
             << ":nCuts=30";
 
+        // FIX 2: Silent on, Color off -> each run logs a handful of lines
+        // instead of the full ~36x36 correlation matrix dump (x2) per run.
         TMVA::Factory factory(model.c_str(), out.get(),
-            "!V:!Silent:Color:!DrawProgressBar:AnalysisType=Classification");
+            "!V:Silent:!Color:!DrawProgressBar:AnalysisType=Classification");
         factory.BookMethod(&loader, TMVA::Types::kBDT, "BDT", opt.str().c_str());
         factory.TrainAllMethods();
         factory.TestAllMethods();
+        factory.EvaluateAllMethods();   // FIX 3: generates MVA_BDT_Train_S/B
 
         const double aucTest = factory.GetROCIntegral(&loader, "BDT");
         TH1* hTrS = (TH1*)out->Get((dataName + "/Method_BDT/BDT/MVA_BDT_Train_S").c_str());
