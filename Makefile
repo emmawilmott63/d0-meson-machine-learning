@@ -22,8 +22,8 @@ LDFLAGS += $(shell root-config --libs) \
 # --------------------------------------------------
 
 PROGRAMS = jets-charm jets-inc \
-           buildtree buildtree_os \
-           features_jetbins features_jetbins_os \
+           buildtree \
+           features_jetbins \
            reconstruct-d0
 
 HEADERS = $(wildcard macros/*.h)
@@ -72,6 +72,11 @@ BDT_INPUT  ?= data/candidates_inc_5_100.root
 BDT_OUTPUT ?= tmva
 BUILD_OPTS ?=
 
+# buildtree.cc requires sameJet==1 (K and pi constituents of the same
+# anti-kT jet) before a row is ever written -- see the "if (!sameJet)
+# continue;" guard ahead of out.Fill(). Every row in this file already
+# satisfies sameJet==1 by construction; nothing downstream needs to
+# re-apply that cut.
 $(BDT_INPUT): $(PARTICLE_INPUT) | buildtree
 	@mkdir -p data logs
 	./buildtree $(PARTICLE_INPUT) --out=$@ $(BUILD_OPTS) \
@@ -80,24 +85,15 @@ $(BDT_INPUT): $(PARTICLE_INPUT) | buildtree
 .PHONY: candidates features-plots
 candidates: $(BDT_INPUT)
 
+# features_jetbins plots all three BDT preselection modes
+# (inclusive/charge/kinematic) x three jet-pT bins from this single file
+# in one tree pass -- see macros/bdtCommon.h for the shared cut
+# definitions (also used by train_bdt_jetbins.C and
+# macros/study_bdt_params.C, so the panels plotted here always match
+# what each corresponding BDT actually trains on).
 FEATURE_INPUT ?= $(BDT_INPUT)
 features-plots: features_jetbins $(BDT_INPUT)
 	./features_jetbins $(FEATURE_INPUT)
-
-# Optional same-sign (OS-only) candidate production and feature plots.
-OS_PARTICLE_INPUT ?= $(PARTICLE_INPUT)
-OS_CANDIDATE_INPUT ?= data/candidates_os_inc_5_100.root
-
-$(OS_CANDIDATE_INPUT): $(OS_PARTICLE_INPUT) | buildtree_os
-	@mkdir -p data logs
-	./buildtree_os $(OS_PARTICLE_INPUT) --out=$@ \
-	  > logs/buildtree_bdt_os.log 2>&1
-
-.PHONY: candidates-os features-plots-os
-candidates-os: $(OS_CANDIDATE_INPUT)
-
-features-plots-os: features_jetbins_os $(OS_CANDIDATE_INPUT)
-	./features_jetbins_os $(OS_CANDIDATE_INPUT)
 
 # --------------------------------------------------
 # TMVA training
@@ -127,4 +123,4 @@ clean-bdt:
 	rm -rf $(BDT_OUTPUT) dataset_BDT_*
 
 clean-candidates:
-	rm -f $(BDT_INPUT) $(OS_CANDIDATE_INPUT)
+	rm -f $(BDT_INPUT)
