@@ -1,19 +1,13 @@
-// macros/study_bdt_params.C — grid scan over BDT hyperparameters for one
-// (mode, jetBin) combination.
+// macros/study_bdt_params.C — hyperparameter scan for one (mode, jet-pT bin)
+// combination. mode is one of "inclusive", "charge", "kinematic".
 //
-// Grid:
-//   MaxDepth    : 2, 3, 4, 5, 6
-//   MinNodeSize : 0.5%, 0.1%, 0.01%
-//   Shrinkage   : 0.05, 0.10, 0.20
-//   NTrees      : 300, 600, 900
-//   => 5 * 3 * 3 * 3 = 135 trainings per (mode, bin) call
-//
-// Results are appended/updated in a CSV via upsertCsvRow (analysisUtils.h),
-// keyed on the first 6 fields (mode, bin, nTrees, maxDepth, minNodeSize,
-// shrinkage) so reruns update existing rows instead of duplicating them.
+// NOTE: uses SetDirectory(nullptr) for the split trees, same as before.
+// This is the pattern flagged as a likely cause of the Fill() segfault on
+// large datasets -- the scratch-file fix is deferred per your request and
+// has NOT been applied here yet.
 //
 // Usage (from the project root):
-//   root -l -b -q 'macros/study_bdt_params.C("data/candidates_inc_5_100.root","inclusive","jetPt1_20")'
+//   root -l -b -q 'macros/study_bdt_params.C("data/candidates_inc_5_100.root","charge","jetPt1_20")'
 
 #include "analysisUtils.h"
 #include "TFile.h"
@@ -37,6 +31,10 @@ struct JetBin { const char* tag; float low, high; };
 const JetBin bins[] = {
     {"jetPt1_20", 1.f, 20.f}, {"jetPt20_30", 20.f, 30.f}, {"jetPt30plus", 30.f, 1.e30f}
 };
+// Duplicated from train_bdt_jetbins.C -- see note at the end of this reply
+// about centralizing this if it's worth it for you.
+constexpr float kPtKThresholdGeV = 5.0f;
+
 const char* vars[] = {
     "pxK","pyK","pzK","pxPi","pyPi","pzPi","ptK","ptPi","ptHard","ptSoft",
     "ptSum","ptBalance","etaK","etaPi","dEta","dPhi","dR","openAngle",
@@ -45,7 +43,8 @@ const char* vars[] = {
     "nCharged","nJets","sphericityT","thrustT"
 };
 
-// Trapezoidal-rule AUC from TMVA's MVA response histograms.
+// AUC = area under TPR(FPR): integrate signal efficiency (TPR) with
+// respect to background efficiency (FPR). (Corrected trapezoid version.)
 double computeAUC(TH1* hS, TH1* hB) {
     if (!hS || !hB) return -1.0;
     const int nb = hS->GetNbinsX();
@@ -55,7 +54,7 @@ double computeAUC(TH1* hS, TH1* hB) {
     for (int cut = 1; cut <= nb + 1; ++cut) {
         const double effS = hS->Integral(cut, nb + 1) / totalS;
         const double effB = hB->Integral(cut, nb + 1) / totalB;
-        auc += std::abs(prevEffS - effS) * (prevEffB + effB) / 2.0;
+        auc += std::abs(prevEffB - effB) * (prevEffS + effS) / 2.0;
         prevEffS = effS; prevEffB = effB;
     }
     return auc;
@@ -66,28 +65,37 @@ double computeAUC(TH1* hS, TH1* hB) {
 void study_bdt_params(const char* inputName, const char* mode, const char* binTag,
                       const char* csvOut = "data/bdt_param_scan.csv") {
 
+    const std::string modeStr = mode;
+    const bool isCharge    = (modeStr == "charge");
+    const bool isKinematic = (modeStr == "kinematic");
+    if (!isCharge && !isKinematic && modeStr != "inclusive") {
+        std::cerr << "ERROR: mode must be \"inclusive\", \"charge\", or \"kinematic\" (got \""
+                   << mode << "\")\n";
+        return;
+    }
+
+    const JetBin* bin = nullptr;
+    for (const auto& b : bins) if (std::string(b.tag) == binTag) { bin = &b; break; }
+    if (!bin) { std::cerr << "ERROR: unknown bin tag \"" << binTag << "\"\n"; return; }
+
     TMVA::Tools::Instance();
     TFile input(inputName, "READ");
     TTree* src = nullptr; input.GetObject("Candidates", src);
     if (!src) { std::cerr << "No Candidates tree in " << inputName << "\n"; return; }
 
-    const JetBin* bin = nullptr;
-    for (const auto& b : bins) if (std::string(b.tag) == binTag) bin = &b;
-    if (!bin) { std::cerr << "Unknown bin tag: " << binTag << "\n"; return; }
-    const bool osOnly = (std::string(mode) == "OS");
+    const std::vector<int>    nTreesList  = {300, 600, 900};
+    const std::vector<int>    maxDepths   = {2, 3, 4, 5, 6};
+    const std::vector<double> minNodes    = {0.01, 0.1, 0.5};
+    const std::vector<double> shrinkages  = {0.05, 0.1, 0.2};
 
-    int event = 0, label = 0; float weight = 1.f, jetPt = 0.f; bool sameSign = false;
+    int event = 0, label = 0; float weight = 1.f, jetPt = 0.f, ptK = 0.f; bool sameSign = false;
     src->SetBranchAddress("event", &event);
     src->SetBranchAddress("isSignal", &label);
     src->SetBranchAddress("weight", &weight);
     src->SetBranchAddress("jetPt", &jetPt);
     src->SetBranchAddress("sameSign", &sameSign);
+    src->SetBranchAddress("ptK", &ptK);
 
-    // FIX 1: detach the cloned trees from the (read-only) input file so
-    // they are purely memory-resident. Without this, ROOT attaches them
-    // to `input`'s directory, and once a branch's buffered data exceeds
-    // its basket size, Fill() tries to flush to disk and fails because
-    // the file was opened READ-only (TBranch::WriteBasketImpl failed).
     TTree* st = src->CloneTree(0); st->SetName("SignalTrain");     st->SetDirectory(nullptr);
     TTree* sv = src->CloneTree(0); sv->SetName("SignalTest");      sv->SetDirectory(nullptr);
     TTree* bt = src->CloneTree(0); bt->SetName("BackgroundTrain"); bt->SetDirectory(nullptr);
@@ -95,36 +103,32 @@ void study_bdt_params(const char* inputName, const char* mode, const char* binTa
 
     for (Long64_t i = 0; i < src->GetEntries(); ++i) {
         src->GetEntry(i);
-        if (jetPt < bin->low || jetPt >= bin->high || (osOnly && sameSign)) continue;
+        if (jetPt < bin->low || jetPt >= bin->high) continue;
+        if (isCharge && sameSign) continue;
+        if (isKinematic && !(ptK > kPtKThresholdGeV)) continue;
         const bool test = (event % 5 == 0);
         if (label) (test ? sv : st)->Fill(); else (test ? bv : bt)->Fill();
     }
 
-    std::cout << "Loaded " << st->GetEntries() << "/" << sv->GetEntries()
-               << " signal (train/test), " << bt->GetEntries() << "/" << bv->GetEntries()
-               << " background (train/test) for " << mode << " " << binTag << "\n";
+    std::cout << "=== " << mode << " / " << binTag << " === Loaded "
+              << st->GetEntries() << "/" << sv->GetEntries() << " signal (train/test), "
+              << bt->GetEntries() << "/" << bv->GetEntries() << " background (train/test)\n";
 
-    // ---- The requested grid ----
-    const std::vector<int>    maxDepths  = {2, 3, 4, 5, 6};
-    const std::vector<double> minNodes   = {0.5, 0.1, 0.01};   // percent
-    const std::vector<double> shrinkages = {0.05, 0.10, 0.20};
-    const std::vector<int>    nTreesList = {300, 600, 900};
-
+    gSystem->mkdir("data/scan", true);
     const std::string header =
         "mode,bin,nTrees,maxDepth,minNodeSize,shrinkage,aucTrain,aucTest,gap";
 
-    gSystem->mkdir("data/scan", true);
+    const int total = (int)nTreesList.size() * (int)maxDepths.size()
+                     * (int)minNodes.size() * (int)shrinkages.size();
     int run = 0;
-    const int total = (int)(maxDepths.size() * minNodes.size()
-                            * shrinkages.size() * nTreesList.size());
 
+    for (int nt : nTreesList) {
     for (int md : maxDepths) {
     for (double mn : minNodes) {
     for (double sh : shrinkages) {
-    for (int nt : nTreesList) {
 
         ++run;
-        const std::string model = "scan_" + std::string(mode) + "_" + binTag
+        const std::string model = "scan_" + modeStr + "_" + std::string(binTag)
                                  + "_" + std::to_string(run);
         std::cout << "[" << run << "/" << total << "] " << model
                    << "  NTrees=" << nt << " MaxDepth=" << md
@@ -135,7 +139,7 @@ void study_bdt_params(const char* inputName, const char* mode, const char* binTa
         const std::string dataName = "data/dataset_" + model;
         TMVA::DataLoader loader(dataName.c_str());
         for (const char* v : vars) loader.AddVariable(v, 'F');
-        if (!osOnly) loader.AddVariable("sameSign", 'F');
+        if (!isCharge) loader.AddVariable("sameSign", 'F');
         loader.SetWeightExpression("weight");
         loader.AddSignalTree(st, 1.0, TMVA::Types::kTraining);
         loader.AddSignalTree(sv, 1.0, TMVA::Types::kTesting);
@@ -145,17 +149,14 @@ void study_bdt_params(const char* inputName, const char* mode, const char* binTa
 
         std::ostringstream opt;
         opt << "!H:!V:NTrees=" << nt << ":MaxDepth=" << md
-            << ":MinNodeSize=" << mn << "%:BoostType=Grad:Shrinkage=" << sh
-            << ":nCuts=30";
+            << ":MinNodeSize=" << mn << "%:BoostType=Grad:Shrinkage=" << sh << ":nCuts=30";
 
-        // FIX 2: Silent on, Color off -> each run logs a handful of lines
-        // instead of the full ~36x36 correlation matrix dump (x2) per run.
         TMVA::Factory factory(model.c_str(), out.get(),
             "!V:Silent:!Color:!DrawProgressBar:AnalysisType=Classification");
         factory.BookMethod(&loader, TMVA::Types::kBDT, "BDT", opt.str().c_str());
         factory.TrainAllMethods();
         factory.TestAllMethods();
-        factory.EvaluateAllMethods();   // FIX 3: generates MVA_BDT_Train_S/B
+        factory.EvaluateAllMethods();
 
         const double aucTest = factory.GetROCIntegral(&loader, "BDT");
         TH1* hTrS = (TH1*)out->Get((dataName + "/Method_BDT/BDT/MVA_BDT_Train_S").c_str());
@@ -171,11 +172,10 @@ void study_bdt_params(const char* inputName, const char* mode, const char* binTa
         std::cout << "    -> AUC train=" << aucTrain << " test=" << aucTest
                    << " gap=" << gap << "\n";
         out->Close();
-        gSystem->Unlink(("data/scan/" + model + ".root").c_str()); // comment out to keep per-run root files
+        gSystem->Unlink(("data/scan/" + model + ".root").c_str());
 
     }}}}
 
     delete st; delete sv; delete bt; delete bv;
-    std::cout << "\nScan complete for " << mode << " " << binTag
-               << " -> " << csvOut << "\n";
+    std::cout << "\nScan complete for " << mode << "/" << binTag << " -> " << csvOut << "\n";
 }

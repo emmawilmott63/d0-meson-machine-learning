@@ -1,5 +1,11 @@
 // train_bdt_jetbins_feature_importance.C
-// Six BDTs: inclusive and OS-only, each in three shared-jet-pT bins.
+// Nine BDTs: inclusive, charge, and kinematic preselections, each in three
+// shared-jet-pT bins.
+//   inclusive  : no preselection cut; sameSign kept as an input feature
+//   charge     : opposite-sign-only cut (sameSign==false required);
+//                sameSign excluded as a feature (constant after the cut)
+//   kinematic  : ptK > kPtKThresholdGeV cut; no charge cut;
+//                sameSign kept as an input feature
 // Split by event number: event % 5 == 0 is test; all other events train.
 // mass/isSignal/event/weight/xsWeight/sameJet are not input variables.
 //
@@ -36,6 +42,10 @@ const JetBin bins[] = {
     {"jetPt20_30", 20.f, 30.f},
     {"jetPt30plus", 30.f, 1.e30f}
 };
+
+// Hardcoded per current request. Revisit if a different cut value is
+// needed, or promote to a function parameter if it needs to be scanned.
+constexpr float kPtKThresholdGeV = 5.0f;
 
 const char* vars[] = {
     "pxK","pyK","pzK","pxPi","pyPi","pzPi",
@@ -160,8 +170,14 @@ bool bind(TTree* t, const char* n, T* p) {
     return true;
 }
 
+// mode: "inclusive" (no cut), "charge" (opposite-sign-only cut),
+// or "kinematic" (ptK > kPtKThresholdGeV cut).
 bool trainOne(TTree* src, const std::string& outDir,
-              const char* mode, const JetBin& bin, bool osOnly) {
+              const char* mode, const JetBin& bin) {
+    const std::string modeStr = mode;
+    const bool isCharge    = (modeStr == "charge");
+    const bool isKinematic = (modeStr == "kinematic");
+
     const std::string model = std::string("BDT_") + mode + "_" + bin.tag;
     const std::string outName = outDir + "/" + model + ".root";
     std::unique_ptr<TFile> out(TFile::Open(outName.c_str(), "RECREATE"));
@@ -178,11 +194,11 @@ bool trainOne(TTree* src, const std::string& outDir,
     bt->SetName("BackgroundTrain"); bv->SetName("BackgroundTest");
 
     int event = 0, label = 0;
-    float weight = 1.f, jetPt = 0.f;
+    float weight = 1.f, jetPt = 0.f, ptK = 0.f;
     bool sameSign = false;
     if (!bind(src, "event", &event) || !bind(src, "isSignal", &label) ||
         !bind(src, "weight", &weight) || !bind(src, "jetPt", &jetPt) ||
-        !bind(src, "sameSign", &sameSign)) {
+        !bind(src, "sameSign", &sameSign) || !bind(src, "ptK", &ptK)) {
         delete st; delete sv; delete bt; delete bv;
         return false;
     }
@@ -190,8 +206,9 @@ bool trainOne(TTree* src, const std::string& outDir,
     Long64_t nst = 0, nsv = 0, nbt = 0, nbv = 0;
     for (Long64_t i = 0; i < src->GetEntries(); ++i) {
         src->GetEntry(i);
-        if (jetPt < bin.low || jetPt >= bin.high || (osOnly && sameSign))
-            continue;
+        if (jetPt < bin.low || jetPt >= bin.high) continue;
+        if (isCharge && sameSign) continue;
+        if (isKinematic && !(ptK > kPtKThresholdGeV)) continue;
 
         const bool test = (event % 5 == 0);
         if (label) {
@@ -222,7 +239,10 @@ bool trainOne(TTree* src, const std::string& outDir,
         loader.AddVariable(v, 'F');
         variableNames.emplace_back(v);
     }
-    if (!osOnly) {
+    // sameSign carries zero information once the charge cut has already
+    // forced it to a constant value, so it's excluded as a feature only
+    // in "charge" mode. "kinematic" and "inclusive" both keep it.
+    if (!isCharge) {
         loader.AddVariable("sameSign", 'F');
         variableNames.emplace_back("sameSign");
     }
@@ -243,7 +263,7 @@ bool trainOne(TTree* src, const std::string& outDir,
 
     factory.BookMethod(
         &loader, TMVA::Types::kBDT, "BDT",
-        "!H:!V:NTrees=600:MinNodeSize=0.1%:MaxDepth=3:"
+        "!H:!V:NTrees=600:MinNodeSize=2.5%:MaxDepth=3:"
         "BoostType=Grad:Shrinkage=0.10:nCuts=30"
     );
 
@@ -290,10 +310,13 @@ void train_bdt_jetbins(const char* inputName = "data/candidates_inc_5_100.root",
     }
 
     gSystem->mkdir(outputDir, true);
+    const char* modes[] = {"inclusive", "charge", "kinematic"};
+
     bool ok = true;
     for (const auto& b : bins) {
-        ok = trainOne(t, outputDir, "inclusive", b, false) && ok;
-        ok = trainOne(t, outputDir, "OS", b, true) && ok;
+        for (const char* mode : modes) {
+            ok = trainOne(t, outputDir, mode, b) && ok;
+        }
     }
 
     std::cout << "\nTMVA training " << (ok ? "completed." : "had errors.")
