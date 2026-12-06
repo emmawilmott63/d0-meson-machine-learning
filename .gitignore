@@ -1,6 +1,7 @@
 data/
 logs/
 plots/
+tmva/
 tmva/plots/
 tmva/BDT_inclusive_jetPt1_20.root
 tmva/BDT_inclusive_jetPt20_30.root
