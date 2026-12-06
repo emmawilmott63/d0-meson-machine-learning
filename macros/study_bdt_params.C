@@ -13,7 +13,7 @@
 //   root -l -b -q 'macros/study_bdt_params.C("data/candidates_inc_5_100.root","charge","jetPt1_20")'
 
 #include "analysisUtils.h"
-#include "macros/bdtCommon.h"
+#include "bdtCommon.h"
 
 #include "TFile.h"
 #include "TTree.h"
