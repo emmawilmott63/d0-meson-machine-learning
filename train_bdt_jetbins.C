@@ -1,17 +1,15 @@
 // train_bdt_jetbins_feature_importance.C
-// Nine BDTs: inclusive, charge, and kinematic preselections, each in three
-// shared-jet-pT bins.
-//   inclusive  : no preselection cut; sameSign kept as an input feature
-//   charge     : opposite-sign-only cut (sameSign==false required);
-//                sameSign excluded as a feature (constant after the cut)
-//   kinematic  : ptK > kPtKThresholdGeV cut; no charge cut;
-//                sameSign kept as an input feature
+// Nine BDTs: inclusive, charge, and kinematic preselections (see
+// macros/bdtCommon.h for cut definitions), each in three shared jet-pT
+// bins (also defined in macros/bdtCommon.h).
 // Split by event number: event % 5 == 0 is test; all other events train.
 // mass/isSignal/event/weight/xsWeight/sameJet are not input variables.
 //
 // In addition to the normal TMVA output, each model gets:
 //   tmva/plots/<model>/variable_importance.png
 //   A top-level TH1D named "VariableImportance" in its TMVA ROOT file.
+
+#include "macros/bdtCommon.h"
 
 #include "TFile.h"
 #include "TTree.h"
@@ -35,28 +33,6 @@
 
 namespace {
 
-struct JetBin { const char* tag; float low, high; };
-
-const JetBin bins[] = {
-    {"jetPt1_20", 1.f, 20.f},
-    {"jetPt20_30", 20.f, 30.f},
-    {"jetPt30plus", 30.f, 1.e30f}
-};
-
-// Hardcoded per current request. Revisit if a different cut value is
-// needed, or promote to a function parameter if it needs to be scanned.
-constexpr float kPtKThresholdGeV = 5.0f;
-
-const char* vars[] = {
-    "pxK","pyK","pzK","pxPi","pyPi","pzPi",
-    "ptK","ptPi","ptHard","ptSoft","ptSum","ptBalance",
-    "etaK","etaPi","dEta","dPhi","dR","openAngle",
-    "pairPt","pairEta","cosThetaStar",
-    "jetPt","jetEta","jetMass","zJet","dRJet",
-    "isoRel02","isoRel03","isoRel","isoRel06","isoNeutralRel",
-    "nCharged","nJets","sphericityT","thrustT"
-};
-
 // Build a split-frequency ranking from the TMVA XML weights file.
 // This deliberately avoids DecisionTree::GetVariableImportance(), which
 // crashes in the user's ROOT 6.40.04 run. Each internal split contributes
@@ -68,8 +44,6 @@ void saveVariableImportance(
     const std::string& outputDir,
     TFile* outputFile
 ) {
-    // TMVA prefixes the weights XML with the full method name. Since the
-    // booked method is named "BDT", the actual filename is <model>_BDT.weights.xml.
     const std::string weightsFile =
         "data/dataset_" + model + "/weights/" + model + "_BDT.weights.xml";
     std::ifstream xml(weightsFile);
@@ -170,15 +144,9 @@ bool bind(TTree* t, const char* n, T* p) {
     return true;
 }
 
-// mode: "inclusive" (no cut), "charge" (opposite-sign-only cut),
-// or "kinematic" (ptK > kPtKThresholdGeV cut).
 bool trainOne(TTree* src, const std::string& outDir,
-              const char* mode, const JetBin& bin) {
-    const std::string modeStr = mode;
-    const bool isCharge    = (modeStr == "charge");
-    const bool isKinematic = (modeStr == "kinematic");
-
-    const std::string model = std::string("BDT_") + mode + "_" + bin.tag;
+              const std::string& mode, const JetBin& bin) {
+    const std::string model = "BDT_" + mode + "_" + bin.tag;
     const std::string outName = outDir + "/" + model + ".root";
     std::unique_ptr<TFile> out(TFile::Open(outName.c_str(), "RECREATE"));
     if (!out || out->IsZombie()) {
@@ -186,6 +154,9 @@ bool trainOne(TTree* src, const std::string& outDir,
         return false;
     }
 
+    // Trees attach to "out" (the current directory at this point, since
+    // TFile::Open just made it so) -- real disk backing from the start,
+    // which is why this macro never needed the scratch-file fix.
     TTree* st = src->CloneTree(0);
     TTree* sv = src->CloneTree(0);
     TTree* bt = src->CloneTree(0);
@@ -206,9 +177,7 @@ bool trainOne(TTree* src, const std::string& outDir,
     Long64_t nst = 0, nsv = 0, nbt = 0, nbv = 0;
     for (Long64_t i = 0; i < src->GetEntries(); ++i) {
         src->GetEntry(i);
-        if (jetPt < bin.low || jetPt >= bin.high) continue;
-        if (isCharge && sameSign) continue;
-        if (isKinematic && !(ptK > kPtKThresholdGeV)) continue;
+        if (!passesBdtCut(mode, bin, jetPt, sameSign, ptK)) continue;
 
         const bool test = (event % 5 == 0);
         if (label) {
@@ -235,14 +204,11 @@ bool trainOne(TTree* src, const std::string& outDir,
     TMVA::DataLoader loader(dataName.c_str());
 
     std::vector<std::string> variableNames;
-    for (const char* v : vars) {
+    for (const char* v : kInputVariables) {
         loader.AddVariable(v, 'F');
         variableNames.emplace_back(v);
     }
-    // sameSign carries zero information once the charge cut has already
-    // forced it to a constant value, so it's excluded as a feature only
-    // in "charge" mode. "kinematic" and "inclusive" both keep it.
-    if (!isCharge) {
+    if (includeSameSignFeature(mode)) {
         loader.AddVariable("sameSign", 'F');
         variableNames.emplace_back("sameSign");
     }
@@ -271,8 +237,6 @@ bool trainOne(TTree* src, const std::string& outDir,
     factory.TestAllMethods();
     factory.EvaluateAllMethods();
 
-    // Read split selectors from the exported XML instead of querying the
-    // in-memory DecisionTree importance API (which crashes in ROOT 6.40.04).
     saveVariableImportance(variableNames, model, outDir, out.get());
 
     out->cd();
@@ -302,7 +266,7 @@ void train_bdt_jetbins(const char* inputName = "data/candidates_inc_5_100.root",
         return;
     }
 
-    for (const char* v : vars) {
+    for (const char* v : kInputVariables) {
         if (!t->GetBranch(v)) {
             std::cerr << "ERROR: missing feature branch " << v << "\n";
             return;
@@ -310,11 +274,10 @@ void train_bdt_jetbins(const char* inputName = "data/candidates_inc_5_100.root",
     }
 
     gSystem->mkdir(outputDir, true);
-    const char* modes[] = {"inclusive", "charge", "kinematic"};
 
     bool ok = true;
-    for (const auto& b : bins) {
-        for (const char* mode : modes) {
+    for (const auto& b : kJetBins) {
+        for (const char* mode : kModes) {
             ok = trainOne(t, outputDir, mode, b) && ok;
         }
     }
