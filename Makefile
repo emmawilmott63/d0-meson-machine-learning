@@ -124,3 +124,9 @@ clean-bdt:
 
 clean-candidates:
 	rm -f $(BDT_INPUT)
+
+.PHONY: poster-plots
+poster-plots:
+	$(ROOT) -l -b -q 'tmva/poster_plots.C()'
+	python3 scripts/poster_final_summary.py
+	python3 scripts/poster_working_point.py
