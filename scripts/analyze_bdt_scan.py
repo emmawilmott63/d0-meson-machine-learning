@@ -10,7 +10,7 @@ Defaults:
     csvPath = data/bdt_param_scan.csv
     outDir  = plots/scan
 
-Outputs (per (mode, bin) group, 6 groups total):
+Outputs (per (mode, bin) group, up to 12 groups total):
     <outDir>/leaderboard_<mode>_<bin>.csv   - top-10 configs sorted by aucTest
     <outDir>/scan_lines_<mode>_<bin>.png    - AUC(test) vs NTrees, lines per
                                                MaxDepth, panels = MinNodeSize x Shrinkage
@@ -19,7 +19,7 @@ Outputs (per (mode, bin) group, 6 groups total):
 
 Plus, across all groups:
     <outDir>/best_config_summary.csv        - one row per (mode, bin): best config + its AUCs
-    <outDir>/scan_best_summary.png           - bar chart comparing best aucTest across all 6 groups
+    <outDir>/scan_best_summary.png           - bar chart comparing best aucTest across all groups
 """
 
 import sys
@@ -34,7 +34,14 @@ CSV_PATH = sys.argv[1] if len(sys.argv) > 1 else "data/bdt_param_scan.csv"
 OUT_DIR  = sys.argv[2] if len(sys.argv) > 2 else "plots/scan"
 
 BIN_ORDER  = ["jetPt1_20", "jetPt20_30", "jetPt30plus"]
-MODE_ORDER = ["inclusive", "OS"]
+# NOTE: this previously read ["inclusive", "OS"] -- "OS" was a stale label
+# from before study_bdt_params.C was renamed to use "charge"/"kinematic"/
+# "kinematics-blind". Since pd.Categorical() silently maps any value not
+# in this list to NaN, and groupby(observed=True) silently drops NaN
+# groups, every "charge" and "kinematic" row was being excluded from
+# every output below with no error or warning. Fixed by matching this
+# list to macros/bdtCommon.h's kModes exactly (plus the new ablation mode).
+MODE_ORDER = ["inclusive", "charge", "kinematic", "kinematics-blind"]
 
 os.makedirs(OUT_DIR, exist_ok=True)
 
@@ -51,6 +58,17 @@ if bad_train.any():
 
 df["bin"]  = pd.Categorical(df["bin"],  categories=BIN_ORDER,  ordered=True)
 df["mode"] = pd.Categorical(df["mode"], categories=MODE_ORDER, ordered=True)
+
+# Defensive check: catch any future label mismatch immediately instead of
+# letting it silently vanish into a dropped NaN group again.
+unmapped = df[df["mode"].isna() | df["bin"].isna()]
+if not unmapped.empty:
+    bad_modes = sorted(set(unmapped["mode"].astype(str)) - set(MODE_ORDER))
+    bad_bins  = sorted(set(unmapped["bin"].astype(str)) - set(BIN_ORDER))
+    print(f"WARNING: {len(unmapped)} rows have a mode/bin not in "
+          f"MODE_ORDER/BIN_ORDER and will be silently dropped by groupby. "
+          f"Unrecognized mode values: {bad_modes}, bin values: {bad_bins}\n")
+
 df = df.sort_values(["mode", "bin"])
 
 groups = df.groupby(["mode", "bin"], observed=True)
@@ -186,15 +204,21 @@ for (mode, binTag), g in groups:
 
 # ---------------------------------------------------------------------------
 # 5. Cross-group summary: best aucTest achieved in each (mode, bin).
+#    Generalized to however many modes are in MODE_ORDER -- previously
+#    hardcoded a fixed width/offset assuming exactly 2 modes, which would
+#    have overlapped/mis-centered bars as soon as a 3rd or 4th mode
+#    (charge, kinematic, kinematics-blind) was added.
 # ---------------------------------------------------------------------------
-fig, ax = plt.subplots(figsize=(9, 7))
+n_modes = len(MODE_ORDER)
+fig, ax = plt.subplots(figsize=(11, 7))
 x = np.arange(len(BIN_ORDER))
-width = 0.35
+width = 0.8 / n_modes
 for k, mode in enumerate(MODE_ORDER):
+    offset = (k - (n_modes - 1) / 2) * width
     vals = [summary[(summary["mode"] == mode) & (summary["bin"] == b)]["best_aucTest"]
             .values[0] if not summary[(summary["mode"] == mode) & (summary["bin"] == b)].empty
             else np.nan for b in BIN_ORDER]
-    ax.bar(x + (k - 0.5) * width, vals, width, label=mode)
+    ax.bar(x + offset, vals, width, label=mode)
 ax.set_xticks(x)
 ax.set_xticklabels(BIN_ORDER)
 ax.set_ylabel("Best AUC (test)")

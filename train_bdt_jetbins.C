@@ -205,10 +205,11 @@ bool trainOne(TTree* src, const std::string& outDir,
 
     std::vector<std::string> variableNames;
     for (const char* v : kInputVariables) {
+        if (!includeFeature(mode, v)) continue;
         loader.AddVariable(v, 'F');
         variableNames.emplace_back(v);
     }
-    if (includeSameSignFeature(mode)) {
+    if (includeFeature(mode, "sameSign")) {
         loader.AddVariable("sameSign", 'F');
         variableNames.emplace_back("sameSign");
     }

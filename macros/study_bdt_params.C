@@ -49,9 +49,9 @@ void study_bdt_params(const char* inputName, const char* mode, const char* binTa
     if (!src) { std::cerr << "No Candidates tree in " << inputName << "\n"; return; }
 
     const std::vector<int>    nTreesList  = {300, 600, 900};
-    const std::vector<int>    maxDepths   = {2, 3, 4, 5, 6};
-    const std::vector<double> minNodes    = {0.01, 0.1, 0.5};
-    const std::vector<double> shrinkages  = {0.05, 0.1, 0.2};
+    const std::vector<int>    maxDepths   = {2, 4, 6};
+    const std::vector<double> minNodes    = {0.01, 0.1, 1};
+    const std::vector<double> shrinkages  = {0.01, 0.1, 0.5};
 
     // FIX applied here -- see macros/bdtCommon.h for details.
     BdtSplitTrees trees = buildBdtSplitTrees(src, modeStr, *bin);
@@ -80,8 +80,9 @@ void study_bdt_params(const char* inputName, const char* mode, const char* binTa
             TFile::Open(("data/scan/" + model + ".root").c_str(), "RECREATE"));
         const std::string dataName = "data/dataset_" + model;
         TMVA::DataLoader loader(dataName.c_str());
-        for (const char* v : kInputVariables) loader.AddVariable(v, 'F');
-        if (includeSameSignFeature(modeStr)) loader.AddVariable("sameSign", 'F');
+        for (const char* v : kInputVariables)
+            if (includeFeature(modeStr, v)) loader.AddVariable(v, 'F');
+        if (includeFeature(modeStr, "sameSign")) loader.AddVariable("sameSign", 'F');
         loader.SetWeightExpression("weight");
         loader.AddSignalTree(trees.signalTrain, 1.0, TMVA::Types::kTraining);
         loader.AddSignalTree(trees.signalTest, 1.0, TMVA::Types::kTesting);

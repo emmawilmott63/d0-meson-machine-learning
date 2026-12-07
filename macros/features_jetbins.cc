@@ -232,8 +232,7 @@ int main(int argc, char* argv[]) {
         // feature set exactly.
         std::vector<int> activeFeatures;
         for (int k = 0; k < nFeatures; ++k) {
-            if (!includeSameSignFeature(mode) &&
-                features[k].name == std::string("sameSign")) continue;
+            if (!includeFeature(mode, features[k].name)) continue;
             activeFeatures.push_back(k);
         }
         const int nActive = (int)activeFeatures.size();

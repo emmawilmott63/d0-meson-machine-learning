@@ -2,9 +2,9 @@
 #define BDT_COMMON_H
 
 // Shared BDT preselection-mode logic, feature list, jet-pT bins, AUC
-// computation, and split-tree helpers used by train_bdt_jetbins.C and
-// study_bdt_params.C (and any future BDT macro). Keeping this in one
-// place means the mode definitions (inclusive/charge/kinematic), the
+// computation, and split-tree helpers used by train_bdt_jetbins.C,
+// features_jetbins.cc, and study_bdt_params.C (and any future BDT
+// macro). Keeping this in one place means the mode definitions, the
 // input-variable list, the jet-pT bin edges, and the ptK threshold only
 // need to be edited here, not separately in every macro.
 
@@ -29,7 +29,26 @@ inline const JetBin kJetBins[] = {
 // parameter later if you want to scan the threshold itself.
 inline constexpr float kPtKThresholdGeV = 5.0f;
 
-inline const char* kModes[] = {"inclusive", "charge", "kinematic"};
+// Four preselection/feature-ablation modes, used to study whether charge
+// and kinematic information compete for importance in the BDT, and
+// whether suppressing one lets the model lean harder on the other:
+//   inclusive        : no cut beyond the jet-pT bin edges; full feature set.
+//   charge            : opposite-sign-only cut (reject sameSign); sameSign
+//                       dropped as a feature (constant after the cut).
+//                       Full ablation of charge information.
+//   kinematic         : ptK > kPtKThresholdGeV cut, no charge cut; full
+//                       feature set kept. This is a SAMPLE-DIFFICULTY
+//                       change (narrows the pT range, removing the easy
+//                       low-pT background), not a feature ablation --
+//                       ptK itself and every other kinematic variable
+//                       stay available to the BDT.
+//   kinematics-blind  : same cut as inclusive (no ptK restriction); the
+//                       six pT-magnitude variables (ptK, ptPi, ptHard,
+//                       ptSoft, ptSum, ptBalance) are dropped from the
+//                       feature list. This is the mirror of "charge" --
+//                       a true feature-removal ablation of the
+//                       kinematic-magnitude axis, keeping sameSign.
+inline const char* kModes[] = {"inclusive", "charge", "kinematic", "kinematics-blind"};
 
 inline const char* kInputVariables[] = {
     "pxK","pyK","pzK","pxPi","pyPi","pzPi","ptK","ptPi","ptHard","ptSoft",
@@ -39,8 +58,23 @@ inline const char* kInputVariables[] = {
     "nCharged","nJets","sphericityT","thrustT"
 };
 
+// The pT-magnitude cluster blinded in "kinematics-blind" mode. Angular/
+// directional kinematic variables (etaK, dR, openAngle, cosThetaStar,
+// ...) are deliberately NOT included here -- the point is to blind the
+// pT-magnitude axis specifically, not all kinematics.
+inline const char* kPtMagnitudeVariables[] = {
+    "ptK", "ptPi", "ptHard", "ptSoft", "ptSum", "ptBalance"
+};
+
+inline bool isPtMagnitudeVariable(const std::string& name) {
+    for (const char* v : kPtMagnitudeVariables)
+        if (name == v) return true;
+    return false;
+}
+
 inline bool isValidBdtMode(const std::string& mode) {
-    return mode == "inclusive" || mode == "charge" || mode == "kinematic";
+    return mode == "inclusive" || mode == "charge" || mode == "kinematic" ||
+           mode == "kinematics-blind";
 }
 
 // Returns the JetBin matching `tag`, or nullptr if not found.
@@ -51,9 +85,12 @@ inline const JetBin* findJetBin(const std::string& tag) {
 }
 
 // Preselection cut shared by every BDT training/scan macro.
-//   inclusive : no cut beyond the jet-pT bin edges
-//   charge    : opposite-sign only (reject sameSign)
-//   kinematic : ptK > kPtKThresholdGeV (no charge cut)
+//   inclusive, kinematics-blind : no cut beyond the jet-pT bin edges
+//   charge                      : opposite-sign only (reject sameSign)
+//   kinematic                   : ptK > kPtKThresholdGeV (no charge cut)
+// "kinematics-blind" intentionally shares inclusive's cut -- its
+// manipulation is entirely in which features the BDT is allowed to see
+// (includeFeature below), not in which candidates are selected.
 inline bool passesBdtCut(const std::string& mode, const JetBin& bin,
                          float jetPt, bool sameSign, float ptK) {
     if (jetPt < bin.low || jetPt >= bin.high) return false;
@@ -62,12 +99,20 @@ inline bool passesBdtCut(const std::string& mode, const JetBin& bin,
     return true;
 }
 
-// sameSign is excluded as an input feature only in "charge" mode, where
-// the preselection cut has already forced it to a constant value and it
-// carries zero information to the BDT. "kinematic" and "inclusive" both
-// keep it as a feature.
-inline bool includeSameSignFeature(const std::string& mode) {
-    return mode != "charge";
+// Returns true if `variable` should be included as a BDT input feature
+// (or plotted/scored as an "active" feature in features_jetbins.cc) for
+// `mode`. Two independent exclusions:
+//   "charge" mode excludes sameSign: the preselection cut has already
+//     forced it to a constant value, so it carries zero information.
+//   "kinematics-blind" mode excludes the six pT-magnitude variables
+//     (see kPtMagnitudeVariables), regardless of what the cut allows
+//     through -- this is the feature ablation that mode exists to test.
+// Everything else (any variable, in "inclusive"/"kinematic" mode) is
+// included.
+inline bool includeFeature(const std::string& mode, const std::string& variable) {
+    if (mode == "charge" && variable == "sameSign") return false;
+    if (mode == "kinematics-blind" && isPtMagnitudeVariable(variable)) return false;
+    return true;
 }
 
 // AUC = area under TPR(FPR): integrate signal efficiency (TPR) with
