@@ -99,19 +99,6 @@ inline bool passesBdtCut(const std::string& mode, const JetBin& bin,
     return true;
 }
 
-// Reconstructs the exact ordered list of BDT input variables for `mode`,
-// matching the AddVariable() call order used by trainOne() in
-// train_bdt_jetbins.C and the scan loop in study_bdt_params.C (kept here
-// as the single source of truth so confusion_matrix.C / trace_splits.C
-// can map a TMVA weights-file variable index back to a name without
-// duplicating -- and risking drifting out of sync with -- that ordering).
-inline std::vector<std::string> buildVariableNames(const std::string& mode) {
-    std::vector<std::string> names;
-    for (const char* v : kInputVariables)
-        if (includeFeature(mode, v)) names.emplace_back(v);
-    if (includeFeature(mode, "sameSign")) names.emplace_back("sameSign");
-    return names;
-}
 
 // Returns true if `variable` should be included as a BDT input feature
 // (or plotted/scored as an "active" feature in features_jetbins.cc) for
@@ -127,6 +114,20 @@ inline bool includeFeature(const std::string& mode, const std::string& variable)
     if (mode == "charge" && variable == "sameSign") return false;
     if (mode == "kinematics-blind" && isPtMagnitudeVariable(variable)) return false;
     return true;
+}
+
+// Reconstructs the exact ordered list of BDT input variables for `mode`,
+// matching the AddVariable() call order used by trainOne() in
+// train_bdt_jetbins.C and the scan loop in study_bdt_params.C (kept here
+// as the single source of truth so confusion_matrix.C / trace_splits.C
+// can map a TMVA weights-file variable index back to a name without
+// duplicating -- and risking drifting out of sync with -- that ordering).
+inline std::vector<std::string> buildVariableNames(const std::string& mode) {
+    std::vector<std::string> names;
+    for (const char* v : kInputVariables)
+        if (includeFeature(mode, v)) names.emplace_back(v);
+    if (includeFeature(mode, "sameSign")) names.emplace_back("sameSign");
+    return names;
 }
 
 // AUC = area under TPR(FPR): integrate signal efficiency (TPR) with
