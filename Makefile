@@ -131,3 +131,12 @@ poster-plots:
 	$(ROOT) -l -b -q 'tmva/export_poster_data.C()'
 	python3 scripts/poster_final_summary.py
 	python3 scripts/poster_working_point.py
+
+.PHONY: confusion-matrix
+confusion-matrix:
+	$(ROOT) -l -b -q 'tmva/confusion_matrix.C("$(INPUT)","$(MODE)","$(BIN)",$(NTREES),$(MAXDEPTH),$(MINNODE),$(SHRINK),$(CUT))'
+
+.PHONY: trace-splits
+trace-splits:
+	$(ROOT) -l -b -q 'tmva/trace_splits.C("$(MODE)","$(BIN)")'
+	python3 scripts/plot_split_trace.py BDT_$(MODE)_$(BIN)
