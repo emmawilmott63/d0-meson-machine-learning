@@ -1,77 +1,63 @@
 #!/usr/bin/env python3
 """
-poster_final_summary.py — reads AUC_test / AUC_train from the twelve
-final trained models (tmva/BDT_<mode>_<bin>.root, from
-train_bdt_jetbins.C) and produces a cross-mode summary bar chart plus a
-CSV table, matching the style of plots/scan/scan_best_summary.png but for
-the final tuned models actually used for the poster (rather than the
-scan's own best-found value, which is a useful cross-check between the
-two).
+poster_final_summary.py — bar chart of final-model AUC(test) across all
+12 (mode, bin) combinations, read from
+tmva/plots/poster/final_auc_summary.csv (written by the ROOT macro
+tmva/export_poster_data.C -- run that first).
+
+Pure Python (pandas + matplotlib). Does NOT use PyROOT, which is not
+installed in this project's .venv; all ROOT-file reading happens in
+tmva/export_poster_data.C instead.
 
 Usage (from the project root):
-    python3 scripts/poster_final_summary.py
+    python3 scripts/poster_final_summary.py [csvPath]
+
+Default csvPath: tmva/plots/poster/final_auc_summary.csv
 
 Output:
-    tmva/plots/poster/final_auc_summary.csv
     tmva/plots/poster/final_auc_summary.png
 """
 
+import sys
 import os
-import ROOT
+import pandas as pd
 import numpy as np
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-import csv
 
-MODES = ["inclusive", "charge", "kinematic", "kinematics-blind"]
-BINS = ["jetPt1_20", "jetPt20_30", "jetPt30plus"]
-OUT_DIR = "tmva/plots/poster"
+CSV_PATH = sys.argv[1] if len(sys.argv) > 1 else "tmva/plots/poster/final_auc_summary.csv"
+OUT_DIR = os.path.dirname(CSV_PATH) or "."
 
-os.makedirs(OUT_DIR, exist_ok=True)
+MODE_ORDER = ["inclusive", "charge", "kinematic", "kinematics-blind"]
+BIN_ORDER = ["jetPt1_20", "jetPt20_30", "jetPt30plus"]
 
-rows = []
-for mode in MODES:
-    for bin_tag in BINS:
-        path = f"tmva/BDT_{mode}_{bin_tag}.root"
-        if not os.path.exists(path):
-            print(f"WARNING: missing {path}, skipping.")
-            rows.append({"mode": mode, "bin": bin_tag,
-                         "aucTest": np.nan, "aucTrain": np.nan, "gap": np.nan})
-            continue
-        f = ROOT.TFile.Open(path, "READ")
-        aucTestObj = f.Get("AUC_test")
-        aucTrainObj = f.Get("AUC_train")
-        aucTest = aucTestObj.GetVal() if aucTestObj else np.nan
-        aucTrain = aucTrainObj.GetVal() if aucTrainObj else np.nan
-        gap = aucTrain - aucTest if not (np.isnan(aucTest) or np.isnan(aucTrain)) else np.nan
-        rows.append({"mode": mode, "bin": bin_tag,
-                     "aucTest": aucTest, "aucTrain": aucTrain, "gap": gap})
-        f.Close()
+if not os.path.exists(CSV_PATH):
+    sys.exit(f"ERROR: {CSV_PATH} not found. Run "
+             f"'root -l -b -q tmva/export_poster_data.C' first.")
 
-csv_path = os.path.join(OUT_DIR, "final_auc_summary.csv")
-with open(csv_path, "w", newline="") as fh:
-    writer = csv.DictWriter(fh, fieldnames=["mode", "bin", "aucTest", "aucTrain", "gap"])
-    writer.writeheader()
-    writer.writerows(rows)
-print(f"Saved {csv_path}")
-for r in rows:
-    print(f"  {r['mode']:18s} {r['bin']:14s} "
-          f"aucTest={r['aucTest']:.4f}  aucTrain={r['aucTrain']:.4f}  gap={r['gap']:.4f}"
-          if not np.isnan(r["aucTest"]) else f"  {r['mode']:18s} {r['bin']:14s} MISSING")
+df = pd.read_csv(CSV_PATH)
+missing = df[df["aucTest"].isna()]
+if not missing.empty:
+    print(f"WARNING: {len(missing)} (mode,bin) rows have missing aucTest "
+          f"(model file or histogram absent). These will show as gaps.")
+    print(missing[["mode", "bin"]].to_string(index=False))
 
-# --- Bar chart: AUC(test) per (mode, bin) ---
-n_modes = len(MODES)
+print(df.to_string(index=False, float_format=lambda x: f"{x:.4f}"))
+
+n_modes = len(MODE_ORDER)
 fig, ax = plt.subplots(figsize=(11, 7))
-x = np.arange(len(BINS))
+x = np.arange(len(BIN_ORDER))
 width = 0.8 / n_modes
-for k, mode in enumerate(MODES):
+for k, mode in enumerate(MODE_ORDER):
     offset = (k - (n_modes - 1) / 2) * width
-    vals = [next(r["aucTest"] for r in rows if r["mode"] == mode and r["bin"] == b)
-            for b in BINS]
+    vals = []
+    for b in BIN_ORDER:
+        match = df[(df["mode"] == mode) & (df["bin"] == b)]
+        vals.append(match["aucTest"].values[0] if not match.empty else np.nan)
     ax.bar(x + offset, vals, width, label=mode)
 ax.set_xticks(x)
-ax.set_xticklabels(BINS)
+ax.set_xticklabels(BIN_ORDER)
 ax.set_ylabel("AUC (test)")
 ax.set_title("Final model AUC(test) per (mode, jet bin)\n"
              "(tuned hyperparameters from the grid scan)")

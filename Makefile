@@ -128,5 +128,6 @@ clean-candidates:
 .PHONY: poster-plots
 poster-plots:
 	$(ROOT) -l -b -q 'tmva/poster_plots.C()'
+	$(ROOT) -l -b -q 'tmva/export_poster_data.C()'
 	python3 scripts/poster_final_summary.py
 	python3 scripts/poster_working_point.py
