@@ -11,3 +11,6 @@ tmva/BDT_inclusive_jetPt30plus.root
 tmva/BDT_kinematic_jetPt1_20.root
 tmva/BDT_kinematic_jetPt20_30.root
 tmva/BDT_kinematic_jetPt30plus.root
+tmva/BDT_kinematics-blind_jetPt1_20.root
+tmva/BDT_kinematics-blind_jetPt20_30.root
+tmva/BDT_kinematics-blind_jetPt30plus.root

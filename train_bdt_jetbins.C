@@ -8,6 +8,11 @@
 // In addition to the normal TMVA output, each model gets:
 //   tmva/plots/<model>/variable_importance.png
 //   A top-level TH1D named "VariableImportance" in its TMVA ROOT file.
+//   AUC_train / AUC_test TParameter<Double_t> objects at the file's top
+//   level, computed by rescoring the four split trees with a fresh
+//   TMVA::Reader after training (manual trapezoidal AUC -- see
+//   computeAUC below -- rather than TMVA's own ROC machinery, since we
+//   need both train AND test AUC computed identically).
 
 #include "macros/bdtCommon.h"
 
@@ -21,6 +26,8 @@
 #include "TMVA/Tools.h"
 #include "TMVA/Factory.h"
 #include "TMVA/DataLoader.h"
+#include "TMVA/Reader.h"
+#include "TParameter.h"
 
 #include <algorithm>
 #include <cmath>
@@ -144,6 +151,33 @@ bool bind(TTree* t, const char* n, T* p) {
     return true;
 }
 
+// Manual trapezoidal AUC over sorted scores. Deliberately avoids
+// TMVA::Factory::GetROCIntegral() / TMVA::ROCCurve, since this macro
+// needs BOTH train and test AUC, computed identically, and TMVA's own
+// ROC machinery is wired around the test set by default.
+double computeAUC(const std::vector<float>& sigScores,
+                  const std::vector<float>& bkgScores) {
+    std::vector<std::pair<float,int>> all;
+    all.reserve(sigScores.size() + bkgScores.size());
+    for (float s : sigScores) all.push_back({s, 1});
+    for (float s : bkgScores) all.push_back({s, 0});
+    std::sort(all.begin(), all.end(),
+              [](const auto& a, const auto& b) { return a.first < b.first; });
+
+    const double nSig = static_cast<double>(sigScores.size());
+    const double nBkg = static_cast<double>(bkgScores.size());
+    double tp = nSig, fp = nBkg;
+    double prevTPR = tp / nSig, prevFPR = fp / nBkg;
+    double auc = 0.0;
+    for (const auto& entry : all) {
+        if (entry.second == 1) tp -= 1; else fp -= 1;
+        const double tpr = tp / nSig, fpr = fp / nBkg;
+        auc += (prevFPR - fpr) * (prevTPR + tpr) / 2.0;
+        prevTPR = tpr; prevFPR = fpr;
+    }
+    return auc;
+}
+
 bool trainOne(TTree* src, const std::string& outDir,
               const std::string& mode, const JetBin& bin) {
     const std::string model = "BDT_" + mode + "_" + bin.tag;
@@ -239,6 +273,57 @@ bool trainOne(TTree* src, const std::string& outDir,
     factory.EvaluateAllMethods();
 
     saveVariableImportance(variableNames, model, outDir, out.get());
+
+    // --- Compute train/test AUC by rescoring the four trees with a
+    // fresh Reader (weights file is already on disk from TrainAllMethods
+    // above), then store both as TParameter<Double_t> at the file's top
+    // level so poster/export tools can read them without retraining. ---
+    {
+        const std::string weightsFile =
+            dataName + "/weights/" + model + "_BDT.weights.xml";
+        std::vector<Float_t> readerVals(variableNames.size(), 0.f);
+        TMVA::Reader reader("!Color:!Silent");
+        for (std::size_t i = 0; i < variableNames.size(); ++i)
+            reader.AddVariable(variableNames[i].c_str(), &readerVals[i]);
+        reader.BookMVA("BDT", weightsFile.c_str());
+
+        auto scoreTree = [&](TTree* tree) {
+            std::vector<Float_t> branchVals(variableNames.size(), 0.f);
+            Bool_t sameSignVal = false;
+            for (std::size_t i = 0; i < variableNames.size(); ++i) {
+                if (variableNames[i] == "sameSign")
+                    tree->SetBranchAddress("sameSign", &sameSignVal);
+                else
+                    tree->SetBranchAddress(variableNames[i].c_str(), &branchVals[i]);
+            }
+            std::vector<float> scores;
+            scores.reserve(static_cast<std::size_t>(tree->GetEntries()));
+            for (Long64_t i = 0; i < tree->GetEntries(); ++i) {
+                tree->GetEntry(i);
+                for (std::size_t k = 0; k < variableNames.size(); ++k)
+                    readerVals[k] = (variableNames[k] == "sameSign")
+                                  ? (sameSignVal ? 1.f : 0.f) : branchVals[k];
+                scores.push_back(reader.EvaluateMVA(readerVals, "BDT"));
+            }
+            return scores;
+        };
+
+        const std::vector<float> sigTrainScores = scoreTree(st);
+        const std::vector<float> bkgTrainScores = scoreTree(bt);
+        const std::vector<float> sigTestScores  = scoreTree(sv);
+        const std::vector<float> bkgTestScores  = scoreTree(bv);
+
+        const double aucTrain = computeAUC(sigTrainScores, bkgTrainScores);
+        const double aucTest  = computeAUC(sigTestScores, bkgTestScores);
+
+        out->cd();
+        TParameter<Double_t> trainPar("AUC_train", aucTrain);
+        TParameter<Double_t> testPar("AUC_test", aucTest);
+        trainPar.Write("AUC_train", TObject::kOverwrite);
+        testPar.Write("AUC_test", TObject::kOverwrite);
+
+        std::cout << "AUC train=" << aucTrain << " test=" << aucTest << "\n";
+    }
 
     out->cd();
     st->Write(); sv->Write(); bt->Write(); bv->Write();
